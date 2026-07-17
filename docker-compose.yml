@@ -1,0 +1,110 @@
+version: "3.8"
+
+services:
+  postgres:
+     image: postgres:18
+     volumes:
+       - type: bind
+         source: /home/azureuser/Vs_code_windows/sql
+         target: /var/lib/postgresql
+         read_only: false
+
+     secrets:
+       - my_secretPSQ_project
+
+     networks:
+        - my_network_swarm_project 
+
+     environment:
+        POSTGRES_DB: notes_db
+        POSTGRES_PASSWORD_FILE: /run/secrets/my_secretPSQ_project
+        POSTGRES_USER: oliver_admin
+
+     healthcheck:
+        test: pg_isready
+        start_period: 30s
+        interval: 30s
+        timeout: 15s
+        retries: 3
+
+     deploy:
+
+      placement:
+        constraints: [node.hostname == testtestt]
+
+      replicas: 1
+
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        window: 120s
+        max_attempts: 3
+              
+  api:
+    image: notes-api:latest
+    networks:
+      - my_network_swarm_project
+    secrets:
+      - my_secretPSQ_project
+
+    ports:
+      - "5000:5000"
+    environment: 
+      POSTGRES_DB: notes_db
+      POSTGRES_PASSWORD_FILE: /run/secrets/my_secretPSQ_project
+      POSTGRES_USER: oliver_admin
+      POSTGRES_HOST: postgres
+
+    depends_on:
+      - postgres
+      - redis
+    
+    healthcheck:
+      test: curl -f http://localhost:5000/health || exit 1
+      start_period: 5s
+      interval: 30s
+      timeout: 10s
+      retries: 2 
+
+
+
+
+
+  redis:
+    image: redis:8-alpine
+    networks:
+      - my_network_swarm_project
+
+    deploy:
+      replicas: 1 
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        window: 120s
+        max_attempts: 2
+
+
+    healthcheck:
+      test: redis-cli ping || exit 1
+      interval: 30s
+      timeout: 20s
+      start_period: 10s
+      retries: 3   
+
+  nginx:
+    image: frontend_api:latest
+    networks:
+      - my_network_swarm_project
+    ports:
+      - "8080:80"
+
+   
+networks:
+  my_network_swarm_project:
+      external: true
+secrets:
+  my_secretPSQ_project:
+      external: true
+
+
+
