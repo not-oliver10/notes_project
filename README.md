@@ -32,7 +32,7 @@ All services communicate over a Docker Swarm **overlay network**, using Swarm's 
 
 ## Deployment
 
-```dockerfile
+```bash
 # Build the API image
 cd API_app
 docker build -t notes-api:1.0 .
