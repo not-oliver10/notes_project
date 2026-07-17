@@ -1,57 +1,83 @@
-# Notes App — Docker Swarm Multi-Service Stack
+# Notes App — Docker Swarm Project
 
-A multi-service application deployed on a single-node Docker Swarm cluster (Azure VM, AlmaLinux), built to practice container orchestration fundamentals: overlay networking, secrets management, stateful vs stateless service design, health checks, scaling, and rolling updates.
+A simple notes app, built to learn Docker Swarm. You write a note in the browser, it goes through an API, and gets saved in a database — all running as separate services on a Swarm cluster.
+
+## What it does
+
+1. You open the site and type a note (title + content)
+2. The **frontend** sends that note to the **API**
+3. The **API** saves it in **Postgres** (the database)
+4. The API can also check **Redis** (a fast cache) before asking Postgres again for the same data
+5. Everything is deployed as one stack on **Docker Swarm**, with health checks and automatic restarts if something crashes
 
 ## Architecture
 
-- **frontend** *(planned)* — will serve the client UI
-- **api** — Python (Flask + Gunicorn) REST API, stateless, connects to Postgres and Redis
-- **postgres** — PostgreSQL 18, stateful, data persisted via a bind-mounted volume with a Swarm placement constraint pinning it to a specific node
-- **redis** — in-memory cache for API responses (single replica — cache consistency across multiple instances isn't handled in this project, so it's intentionally not scaled)
+```mermaid
+flowchart LR
+    User((You, in a browser))
 
-All services communicate over a Docker Swarm **overlay network**, using Swarm's built-in service discovery (DNS resolves service names to virtual IPs).
+    subgraph Swarm["Docker Swarm — overlay network"]
+        FE[frontend<br/>nginx]
+        API[api<br/>Flask + Gunicorn]
+        DB[(postgres<br/>stores notes)]
+        Cache[(redis<br/>cache)]
+    end
 
-## Key concepts demonstrated
+    User -->|open page| FE
+    FE -->|POST /notes, GET /notes| API
+    API -->|save / read notes| DB
+    API -->|check cache first| Cache
+```
 
-- **Overlay networking** — services reach each other by service name, no manual IP management
-- **Docker secrets** — the Postgres password is never stored in an environment variable in plain text; it's injected via Docker secrets and read from `/run/secrets/...` inside the containers
-- **Stateful service handling** — Postgres's data directory is bind-mounted to a host path, with a `deploy.placement.constraints` rule ensuring it always schedules to the node holding that data (important once a cluster has more than one node)
-- **Host UID alignment** — the bind-mounted host folder's ownership is set to match the container's internal `postgres` user (UID 999) so Postgres can write to it
-- **Health checks** — each service defines a `healthcheck` using its own native tooling (`pg_isready` for Postgres, `redis-cli ping` for Redis, `curl` against a `/health` endpoint for the API)
-- **Restart policies** — services recover automatically from failure with a bounded retry policy (delay, window, max attempts) to avoid crash loops
-- **Image layer caching** — the API's Dockerfile copies `requirements.txt` and installs dependencies *before* copying the rest of the application code, so code-only changes don't force a full dependency reinstall on rebuild
+**In plain words:** the browser only ever talks to the frontend. The frontend asks the API to do things. The API is the only service that talks to the database and the cache — nothing else touches them directly.
 
-## API endpoints
+## The services
 
-| Method | Path          | Description              |
-|--------|---------------|---------------------------|
-| GET    | `/health`     | Health check              |
-| GET    | `/notes`      | List notes (optional `?user_id=`) |
-| POST   | `/notes`      | Create a note              |
-| DELETE | `/notes/<id>` | Delete a note              |
+| Service    | What it's for                                  | Notes |
+|------------|--------------------------------------------------|-------|
+| `frontend` | The web page you see                            | nginx serving a single HTML page |
+| `api`      | Handles requests, talks to the database          | Python (Flask), stateless — can scale to multiple copies |
+| `postgres` | Stores the actual notes                          | Stateful — data lives in a folder on the server, pinned to one machine |
+| `redis`    | Fast, temporary cache                             | Stateless from a data standpoint — okay to lose on restart |
 
-## Deployment
+## Why some services need extra care and others don't
+
+- `postgres` holds real data, so it's tied to one server and gets a persistent folder — losing this would lose everyone's notes.
+- `redis` is just a cache, so it's fine if it resets — nothing important is lost, it just re-fetches from postgres next time.
+- `api` and `frontend` don't store anything themselves, so they can be replaced or restarted freely, and could run as multiple copies for reliability.
+
+## How to run it
 
 ```bash
-# Build the API image
-cd API_app
-docker build -t notes-api:1.0 .
-
-# Create the overlay network and secret (one-time)
+# one-time setup
 docker network create -d overlay my_network_swarm_project
 echo -n "yourpassword" | docker secret create my_secretPSQ_project -
 
-# Deploy the stack
+# build the images
+cd API_app && docker build -t notes-api:1.0 . && cd ..
+cd frontend && docker build -t notes-frontend:1.0 . && cd ..
+
+# deploy the whole stack
 docker stack deploy -c docker-compose.yml notes_project
+
+# check it's running
+docker service ls
 ```
 
-## Known limitations (learning project, not production)
+## What I learned building this
 
-- Redis runs without authentication
-- Postgres data directory uses a single-node bind mount, not a distributed/replicated storage solution
-- No reverse proxy in front of the API yet
-- Single-node Swarm cluster — placement constraints matter more once additional worker nodes are added
+- How services find each other on a Swarm overlay network (by name, through Docker's built-in DNS)
+- How to keep secrets (like a database password) out of plain-text config, using Docker secrets
+- The difference between a stateful service (needs a persistent volume, pinned to one node) and a stateless one (safe to scale, safe to restart anywhere)
+- Health checks and restart policies, so the stack recovers from failures on its own
+- Why `docker stack deploy` needs a pre-built image instead of building on the fly, unlike plain `docker-compose up`
 
-## Stack
+## Known limitations (this is a learning project, not production)
 
-Docker Swarm · PostgreSQL 18 · Redis · Python (Flask, Gunicorn) · AlmaLinux (Azure VM)
+- Redis has no password
+- Postgres runs on a single node with a local folder, not a distributed storage system
+- Only one manager node — placement constraints matter more once there's more than one machine
+
+---
+
+Built on Docker Swarm · PostgreSQL · Redis · Python (Flask) · nginx · AlmaLinux (Azure VM)
